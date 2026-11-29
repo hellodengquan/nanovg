@@ -1,0 +1,4 @@
+# Build artifacts
+/tess_test
+/*.o
+/*.dSYM/
