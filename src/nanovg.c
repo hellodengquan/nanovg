@@ -1093,11 +1093,6 @@ static void nvg__appendCommands(NVGcontext* ctx, float* vals, int nvals)
 		ctx->ccommands = ccommands;
 	}
 
-	if ((int)vals[0] != NVG_CLOSE && (int)vals[0] != NVG_WINDING) {
-		ctx->commandx = vals[nvals-2];
-		ctx->commandy = vals[nvals-1];
-	}
-
 	// transform commands
 	i = 0;
 	while (i < nvals) {
@@ -1126,6 +1121,14 @@ static void nvg__appendCommands(NVGcontext* ctx, float* vals, int nvals)
 		default:
 			i++;
 		}
+	}
+
+	// Keep the current pen position in canvas space, so that a following
+	// segment (possibly issued under a different local frame) picks up the
+	// real on-screen endpoint instead of a stale local coordinate.
+	if ((int)vals[0] != NVG_CLOSE && (int)vals[0] != NVG_WINDING) {
+		ctx->commandx = vals[nvals-2];
+		ctx->commandy = vals[nvals-1];
 	}
 
 	memcpy(&ctx->commands[ctx->ncommands], vals, nvals*sizeof(float));
@@ -1999,8 +2002,13 @@ void nvgBezierTo(NVGcontext* ctx, float c1x, float c1y, float c2x, float c2y, fl
 
 void nvgQuadTo(NVGcontext* ctx, float cx, float cy, float x, float y)
 {
-    float x0 = ctx->commandx;
-    float y0 = ctx->commandy;
+    NVGstate* state = nvg__getState(ctx);
+    float invxform[6];
+    float x0, y0;
+    // The stored pen position lives in canvas space; bring it back into the
+    // local frame of the current transform before deriving control points.
+    nvgTransformInverse(invxform, state->xform);
+    nvgTransformPoint(&x0, &y0, invxform, ctx->commandx, ctx->commandy);
     float vals[] = { NVG_BEZIERTO,
         x0 + 2.0f/3.0f*(cx - x0), y0 + 2.0f/3.0f*(cy - y0),
         x + 2.0f/3.0f*(cx - x), y + 2.0f/3.0f*(cy - y),
@@ -2010,14 +2018,22 @@ void nvgQuadTo(NVGcontext* ctx, float cx, float cy, float x, float y)
 
 void nvgArcTo(NVGcontext* ctx, float x1, float y1, float x2, float y2, float radius)
 {
-	float x0 = ctx->commandx;
-	float y0 = ctx->commandy;
+	NVGstate* state = nvg__getState(ctx);
+	float invxform[6];
+	float x0, y0;
 	float dx0,dy0, dx1,dy1, a, d, cx,cy, a0,a1;
 	int dir;
 
 	if (ctx->ncommands == 0) {
 		return;
 	}
+
+	// The stored pen position lives in canvas space; bring it back into the
+	// local frame of the current transform. The join continues from the real
+	// on-screen endpoint of the previous segment, while the rounded corner is
+	// still defined by this frame's radius and tangent lines.
+	nvgTransformInverse(invxform, state->xform);
+	nvgTransformPoint(&x0, &y0, invxform, ctx->commandx, ctx->commandy);
 
 	// Handle degenerate cases.
 	if (nvg__ptEquals(x0,y0, x1,y1, ctx->distTol) ||
@@ -2085,6 +2101,12 @@ void nvgArc(NVGcontext* ctx, float cx, float cy, float r, float a0, float a1, in
 	int i, ndivs, nvals;
 	int move = ctx->ncommands > 0 ? NVG_LINETO : NVG_MOVETO;
 
+	// A stroke with an invalid radius has no geometry at all: do not emit any
+	// command and leave the pen untouched, so the following segment still
+	// extends from the most recent valid endpoint.
+	if (!(r > 0.0f))
+		return;
+
 	// Clamp angles
 	da = a1 - a0;
 	if (dir == NVG_CW) {
@@ -2099,6 +2121,18 @@ void nvgArc(NVGcontext* ctx, float cx, float cy, float r, float a0, float a1, in
 		} else {
 			while (da > 0.0f) da -= NVG_PI*2;
 		}
+	}
+
+	// Zero sweep (the pointer rests at the starting angle): only place the pen
+	// on the arc point, do not curve. A full turn (da normalized to +/-2pi)
+	// keeps falling through so the complete circle is preserved for both fill
+	// and stroke.
+	if (da == 0.0f) {
+		float sx = cx + nvg__cosf(a0)*r;
+		float sy = cy + nvg__sinf(a0)*r;
+		float ptvals[] = { (float)move, sx, sy };
+		nvg__appendCommands(ctx, ptvals, NVG_COUNTOF(ptvals));
+		return;
 	}
 
 	// Split arc into max 90 degree segments.
