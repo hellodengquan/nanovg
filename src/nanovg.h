@@ -580,6 +580,14 @@ void nvgFontBlur(NVGcontext* ctx, float blur);
 // Sets the letter spacing of current text style.
 void nvgTextLetterSpacing(NVGcontext* ctx, float spacing);
 
+// Sets the horizontal scale of current text style. The text is stretched or
+// condensed horizontally by multiplying the pen advances (glyph advances,
+// kerning and letter spacing) while the glyph bitmaps keep their vertical
+// size. The default value is 1.0. Measuring and drawing apply the same scale,
+// so the values returned by nvgTextBounds/nvgTextGlyphPositions match the
+// positions the glyphs are actually filled at.
+void nvgTextScale(NVGcontext* ctx, float scale);
+
 // Sets the proportional line height of current text style. The line height is specified as multiple of font size.
 void nvgTextLineHeight(NVGcontext* ctx, float lineHeight);
 

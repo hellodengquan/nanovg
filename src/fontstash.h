@@ -74,7 +74,7 @@ struct FONSquad
 typedef struct FONSquad FONSquad;
 
 struct FONStextIter {
-	float x, y, nextx, nexty, scale, spacing;
+	float x, y, nextx, nexty, scale, spacing, hscale;
 	unsigned int codepoint;
 	short isize, iblur;
 	struct FONSfont* font;
@@ -118,18 +118,36 @@ void fonsSetSpacing(FONScontext* s, float spacing);
 void fonsSetBlur(FONScontext* s, float blur);
 void fonsSetAlign(FONScontext* s, int align);
 void fonsSetFont(FONScontext* s, int font);
+// Sets the horizontal text scale. The pen advance (glyph advances, kerning
+// and letter spacing) is multiplied by this factor, while the glyph bitmaps
+// keep their vertical size. A value of 1.0 (the default) leaves text as is.
+void fonsSetScale(FONScontext* s, float scale);
 
 // Draw text
 float fonsDrawText(FONScontext* s, float x, float y, const char* string, const char* end);
 
 // Measure text
+// Returns the horizontal advance of the text. When 'bounds' is not NULL it is
+// filled with the ink bounds [minx,miny,maxx,maxy], which only wraps the
+// visible glyph shapes; white space still consumes advance but never extends
+// the ink bounds.
 float fonsTextBounds(FONScontext* s, float x, float y, const char* string, const char* end, float* bounds);
 void fonsLineBounds(FONScontext* s, float y, float* miny, float* maxy);
 void fonsVertMetrics(FONScontext* s, float* ascender, float* descender, float* lineh);
 
 // Text iterator
+// The iterator lays glyphs out starting at the given pen position and never
+// re-anchors the string itself. To honor CENTER/RIGHT alignment once for a
+// whole run (and to let sub-strings continue from the same layout), measure
+// the run's advance with fonsTextBounds() and shift the pen by the anchor
+// offset before initializing the iterator. Drawing the run in pieces then
+// keeps the positions of the single measuring pass.
 int fonsTextIterInit(FONScontext* stash, FONStextIter* iter, float x, float y, const char* str, const char* end, int bitmapOption);
 int fonsTextIterNext(FONScontext* stash, FONStextIter* iter, struct FONSquad* quad);
+
+// Returns 1 for code points that only advance the pen (spaces and tabs) and
+// draw no ink, so callers can keep their advance out of the shape bounds.
+int fonsIsWhiteSpace(unsigned int codepoint);
 
 // Pull texture changes
 const unsigned char* fonsGetTextureData(FONScontext* stash, int* width, int* height);
@@ -258,6 +276,7 @@ struct FONSstate
 	unsigned int color;
 	float blur;
 	float spacing;
+	float scale;
 };
 typedef struct FONSstate FONSstate;
 
@@ -526,6 +545,35 @@ static unsigned int fons__decutf8(unsigned int* state, unsigned int* codep, unsi
 
 	*state = utf8d[256 + *state + type];
 	return *state;
+}
+
+// White space moves the pen (its advance stays part of the layout) but draws
+// no ink, so it must never widen the ink bounds of a run or a glyph position.
+static int fons__isWhiteSpace(unsigned int codepoint)
+{
+	switch (codepoint) {
+		case 0x0009:	// tab
+		case 0x000b:	// vertical tab
+		case 0x000c:	// form feed
+		case 0x0020:	// space
+		case 0x00a0:	// no-break space
+		case 0x1680:	// ogham space mark
+		case 0x2000: case 0x2001: case 0x2002: case 0x2003:
+		case 0x2004: case 0x2005: case 0x2006: case 0x2007:
+		case 0x2008: case 0x2009: case 0x200a:
+		case 0x202f:	// narrow no-break space
+		case 0x205f:	// medium mathematical space
+		case 0x3000:	// ideographic space
+		case 0xfeff:	// zero width no-break space
+			return 1;
+		default:
+			return 0;
+	}
+}
+
+int fonsIsWhiteSpace(unsigned int codepoint)
+{
+	return fons__isWhiteSpace(codepoint);
 }
 
 // Atlas based on Skyline Bin Packer by Jukka Jylänki
@@ -845,6 +893,12 @@ void fonsSetFont(FONScontext* stash, int font)
 	fons__getState(stash)->font = font;
 }
 
+void fonsSetScale(FONScontext* stash, float scale)
+{
+	if (scale <= 0.0f) scale = 1.0f;
+	fons__getState(stash)->scale = scale;
+}
+
 void fonsPushState(FONScontext* stash)
 {
 	if (stash->nstates >= FONS_MAX_STATES) {
@@ -875,6 +929,7 @@ void fonsClearState(FONScontext* stash)
 	state->font = 0;
 	state->blur = 0;
 	state->spacing = 0;
+	state->scale = 1.0f;
 	state->align = FONS_ALIGN_LEFT | FONS_ALIGN_BASELINE;
 }
 
@@ -1212,20 +1267,29 @@ static FONSglyph* fons__getGlyph(FONScontext* stash, FONSfont* font, unsigned in
 
 static void fons__getQuad(FONScontext* stash, FONSfont* font,
 						   int prevGlyphIndex, FONSglyph* glyph,
-						   float scale, float spacing, float* x, float* y, FONSquad* q)
+						   float scale, float spacing, float hscale,
+						   float* x, float* y, FONSquad* q)
 {
 	float rx,ry,xoff,yoff,x0,y0,x1,y1;
 
 	if (prevGlyphIndex != -1) {
 		float adv = fons__tt_getGlyphKernAdvance(&font->font, prevGlyphIndex, glyph->index) * scale;
-		*x += (int)(adv + spacing + 0.5f);
+		// Kerning and letter spacing are part of the horizontal advance,
+		// so the horizontal text scale stretches them just like the glyph
+		// advances below.
+		*x += (int)((adv + spacing) * hscale + 0.5f);
 	}
 
 	// Each glyph has 2px border to allow good interpolation,
 	// one pixel to prevent leaking, and one to allow good interpolation for rendering.
 	// Inset the texture region by one pixel for correct interpolation.
-	xoff = (short)(glyph->xoff+1);
-	yoff = (short)(glyph->yoff+1);
+	// The bitmap keeps its stored width and height; only its horizontal offset
+	// from the pen follows the text scale so the ink shape is positioned at
+	// the same layout x as the pre-computed glyph positions. The offset stays
+	// a float so a non-unit scale never loses fractional pixels to truncation
+	// (the measuring pass and the drawing pass must round identically).
+	xoff = (float)(glyph->xoff+1) * hscale;
+	yoff = (float)(glyph->yoff+1);
 	x0 = (float)(glyph->x0+1);
 	y0 = (float)(glyph->y0+1);
 	x1 = (float)(glyph->x1-1);
@@ -1259,7 +1323,7 @@ static void fons__getQuad(FONScontext* stash, FONSfont* font,
 		q->t1 = y1 * stash->ith;
 	}
 
-	*x += (int)(glyph->xadv / 10.0f + 0.5f);
+	*x += (int)(glyph->xadv / 10.0f * hscale + 0.5f);
 }
 
 static void fons__flush(FONScontext* stash)
@@ -1332,6 +1396,7 @@ float fonsDrawText(FONScontext* stash,
 	short isize = (short)(state->size*10.0f);
 	short iblur = (short)state->blur;
 	float scale;
+	float hscale = state->scale;
 	FONSfont* font;
 	float width;
 
@@ -1345,7 +1410,9 @@ float fonsDrawText(FONScontext* stash,
 	if (end == NULL)
 		end = str + strlen(str);
 
-	// Align horizontally
+	// Align horizontally. The anchor offset is derived from the full run's
+	// advance (white space included), so the offset is identical to the one
+	// a measuring pass on the same string would produce.
 	if (state->align & FONS_ALIGN_LEFT) {
 		// empty
 	} else if (state->align & FONS_ALIGN_RIGHT) {
@@ -1363,7 +1430,7 @@ float fonsDrawText(FONScontext* stash,
 			continue;
 		glyph = fons__getGlyph(stash, font, codepoint, isize, iblur, FONS_GLYPH_BITMAP_REQUIRED);
 		if (glyph != NULL) {
-			fons__getQuad(stash, font, prevGlyphIndex, glyph, scale, state->spacing, &x, &y, &q);
+			fons__getQuad(stash, font, prevGlyphIndex, glyph, scale, state->spacing, hscale, &x, &y, &q);
 
 			if (stash->nverts+6 > FONS_VERTEX_COUNT)
 				fons__flush(stash);
@@ -1384,10 +1451,10 @@ float fonsDrawText(FONScontext* stash,
 }
 
 int fonsTextIterInit(FONScontext* stash, FONStextIter* iter,
-					 float x, float y, const char* str, const char* end, int bitmapOption)
+					 float x, float y, const char* str, const char* end,
+					 int bitmapOption)
 {
 	FONSstate* state = fons__getState(stash);
-	float width;
 
 	memset(iter, 0, sizeof(*iter));
 
@@ -1400,25 +1467,20 @@ int fonsTextIterInit(FONScontext* stash, FONStextIter* iter,
 	iter->iblur = (short)state->blur;
 	iter->scale = fons__tt_getPixelHeightScale(&iter->font->font, (float)iter->isize/10.0f);
 
-	// Align horizontally
-	if (state->align & FONS_ALIGN_LEFT) {
-		// empty
-	} else if (state->align & FONS_ALIGN_RIGHT) {
-		width = fonsTextBounds(stash, x,y, str, end, NULL);
-		x -= width;
-	} else if (state->align & FONS_ALIGN_CENTER) {
-		width = fonsTextBounds(stash, x,y, str, end, NULL);
-		x -= width * 0.5f;
-	}
-	// Align vertically.
-	y += fons__getVertAlign(stash, iter->font, state->align, iter->isize);
-
 	if (end == NULL)
 		end = str + strlen(str);
+
+	// The iterator is a pure layout: it starts at the pen handed to it and
+	// advances glyph by glyph. Horizontal CENTER/RIGHT anchoring is the
+	// caller's responsibility (shift the pen once from the measured run
+	// advance), which keeps sub-string iterators on the full-run layout.
+	// Align vertically.
+	y += fons__getVertAlign(stash, iter->font, state->align, iter->isize);
 
 	iter->x = iter->nextx = x;
 	iter->y = iter->nexty = y;
 	iter->spacing = state->spacing;
+	iter->hscale = state->scale;
 	iter->str = str;
 	iter->next = str;
 	iter->end = end;
@@ -1448,7 +1510,7 @@ int fonsTextIterNext(FONScontext* stash, FONStextIter* iter, FONSquad* quad)
 		glyph = fons__getGlyph(stash, iter->font, iter->codepoint, iter->isize, iter->iblur, iter->bitmapOption);
 		// If the iterator was initialized with FONS_GLYPH_BITMAP_OPTIONAL, then the UV coordinates of the quad will be invalid.
 		if (glyph != NULL)
-			fons__getQuad(stash, iter->font, iter->prevGlyphIndex, glyph, iter->scale, iter->spacing, &iter->nextx, &iter->nexty, quad);
+			fons__getQuad(stash, iter->font, iter->prevGlyphIndex, glyph, iter->scale, iter->spacing, iter->hscale, &iter->nextx, &iter->nexty, quad);
 		iter->prevGlyphIndex = glyph != NULL ? glyph->index : -1;
 		break;
 	}
@@ -1519,9 +1581,11 @@ float fonsTextBounds(FONScontext* stash,
 	short isize = (short)(state->size*10.0f);
 	short iblur = (short)state->blur;
 	float scale;
+	float hscale = state->scale;
 	FONSfont* font;
 	float startx, advance;
 	float minx, miny, maxx, maxy;
+	int hasInk = 0;
 
 	if (stash == NULL) return 0;
 	if (state->font < 0 || state->font >= stash->nfonts) return 0;
@@ -1545,15 +1609,33 @@ float fonsTextBounds(FONScontext* stash,
 			continue;
 		glyph = fons__getGlyph(stash, font, codepoint, isize, iblur, FONS_GLYPH_BITMAP_OPTIONAL);
 		if (glyph != NULL) {
-			fons__getQuad(stash, font, prevGlyphIndex, glyph, scale, state->spacing, &x, &y, &q);
-			if (q.x0 < minx) minx = q.x0;
-			if (q.x1 > maxx) maxx = q.x1;
-			if (stash->params.flags & FONS_ZERO_TOPLEFT) {
-				if (q.y0 < miny) miny = q.y0;
-				if (q.y1 > maxy) maxy = q.y1;
-			} else {
-				if (q.y1 < miny) miny = q.y1;
-				if (q.y0 > maxy) maxy = q.y0;
+			// The quad still advances the pen for white space, but a space
+			// has no visible strokes and must not grow the ink bounds.
+			int white = fons__isWhiteSpace(codepoint);
+			fons__getQuad(stash, font, prevGlyphIndex, glyph, scale, state->spacing, hscale, &x, &y, &q);
+			if (!white) {
+				if (!hasInk) {
+					minx = q.x0;
+					maxx = q.x1;
+					if (stash->params.flags & FONS_ZERO_TOPLEFT) {
+						miny = q.y0;
+						maxy = q.y1;
+					} else {
+						miny = q.y1;
+						maxy = q.y0;
+					}
+					hasInk = 1;
+				} else {
+					if (q.x0 < minx) minx = q.x0;
+					if (q.x1 > maxx) maxx = q.x1;
+					if (stash->params.flags & FONS_ZERO_TOPLEFT) {
+						if (q.y0 < miny) miny = q.y0;
+						if (q.y1 > maxy) maxy = q.y1;
+					} else {
+						if (q.y1 < miny) miny = q.y1;
+						if (q.y0 > maxy) maxy = q.y0;
+					}
+				}
 			}
 		}
 		prevGlyphIndex = glyph != NULL ? glyph->index : -1;

@@ -87,6 +87,7 @@ struct NVGstate {
 	float letterSpacing;
 	float lineHeight;
 	float fontBlur;
+	float textScale;
 	int textAlign;
 	int fontId;
 };
@@ -667,6 +668,7 @@ void nvgReset(NVGcontext* ctx)
 	state->letterSpacing = 0.0f;
 	state->lineHeight = 1.0f;
 	state->fontBlur = 0.0f;
+	state->textScale = 1.0f;
 	state->textAlign = NVG_ALIGN_LEFT | NVG_ALIGN_BASELINE;
 	state->fontId = 0;
 }
@@ -2364,6 +2366,12 @@ void nvgTextLetterSpacing(NVGcontext* ctx, float spacing)
 	state->letterSpacing = spacing;
 }
 
+void nvgTextScale(NVGcontext* ctx, float scale)
+{
+	NVGstate* state = nvg__getState(ctx);
+	state->textScale = scale;
+}
+
 void nvgTextLineHeight(NVGcontext* ctx, float lineHeight)
 {
 	NVGstate* state = nvg__getState(ctx);
@@ -2465,6 +2473,27 @@ static int nvg__isTransformFlipped(const float *xform)
 	return( det < 0);
 }
 
+// Returns the horizontal anchor offset (in font stash space) to apply to the
+// pen for the current text alignment. The full run's advance, white space
+// included, is measured once so that CENTER/RIGHT anchoring is stable.
+// Drawing the same run in pieces and feeding each piece the pen returned by
+// the previous piece reproduces the single measuring pass exactly; the
+// iterator itself always lays out from the pen it is given.
+static float nvg__textAnchorOffset(NVGcontext* ctx, float x, float y, const char* string, const char* end)
+{
+	NVGstate* state = nvg__getState(ctx);
+	int halign = state->textAlign & (NVG_ALIGN_LEFT | NVG_ALIGN_CENTER | NVG_ALIGN_RIGHT);
+	float advance;
+
+	if (halign == NVG_ALIGN_LEFT)
+		return 0.0f;
+
+	advance = fonsTextBounds(ctx->fs, x, y, string, end, NULL);
+	if (halign == NVG_ALIGN_RIGHT)
+		return -advance;
+	return -advance * 0.5f; /* NVG_ALIGN_CENTER */
+}
+
 float nvgText(NVGcontext* ctx, float x, float y, const char* string, const char* end)
 {
 	NVGstate* state = nvg__getState(ctx);
@@ -2476,6 +2505,8 @@ float nvgText(NVGcontext* ctx, float x, float y, const char* string, const char*
 	int cverts = 0;
 	int nverts = 0;
 	int isFlipped = nvg__isTransformFlipped(state->xform);
+	float originx = x*scale;
+	float penx;
 
 	if (end == NULL)
 		end = string + strlen(string);
@@ -2484,6 +2515,7 @@ float nvgText(NVGcontext* ctx, float x, float y, const char* string, const char*
 
 	fonsSetSize(ctx->fs, state->fontSize*scale);
 	fonsSetSpacing(ctx->fs, state->letterSpacing*scale);
+	fonsSetScale(ctx->fs, state->textScale);
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
 	fonsSetAlign(ctx->fs, state->textAlign);
 	fonsSetFont(ctx->fs, state->fontId);
@@ -2492,7 +2524,12 @@ float nvgText(NVGcontext* ctx, float x, float y, const char* string, const char*
 	verts = nvg__allocTempVerts(ctx, cverts);
 	if (verts == NULL) return x;
 
-	fonsTextIterInit(ctx->fs, &iter, x*scale, y*scale, string, end, FONS_GLYPH_BITMAP_REQUIRED);
+	// Resolve the horizontal anchor once from the full run's advance, then lay
+	// out from the shifted pen. A segmented call gets the same offset when it
+	// measures the same run, and chaining the returned pen keeps later
+	// segments flowing from where the previous one stopped.
+	penx = originx + nvg__textAnchorOffset(ctx, originx, y*scale, string, end);
+	fonsTextIterInit(ctx->fs, &iter, penx, y*scale, string, end, FONS_GLYPH_BITMAP_REQUIRED);
 	prevIter = iter;
 	while (fonsTextIterNext(ctx->fs, &iter, &q)) {
 		float c[4*2];
@@ -2580,6 +2617,8 @@ int nvgTextGlyphPositions(NVGcontext* ctx, float x, float y, const char* string,
 	FONStextIter iter, prevIter;
 	FONSquad q;
 	int npos = 0;
+	float originx = x*scale;
+	float penx;
 
 	if (state->fontId == FONS_INVALID) return 0;
 
@@ -2591,11 +2630,15 @@ int nvgTextGlyphPositions(NVGcontext* ctx, float x, float y, const char* string,
 
 	fonsSetSize(ctx->fs, state->fontSize*scale);
 	fonsSetSpacing(ctx->fs, state->letterSpacing*scale);
+	fonsSetScale(ctx->fs, state->textScale);
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
 	fonsSetAlign(ctx->fs, state->textAlign);
 	fonsSetFont(ctx->fs, state->fontId);
 
-	fonsTextIterInit(ctx->fs, &iter, x*scale, y*scale, string, end, FONS_GLYPH_BITMAP_OPTIONAL);
+	// Resolve the anchor with the same measuring pass as nvgText(), so every
+	// pre-laid-out position is the exact pen position the glyph is filled at.
+	penx = originx + nvg__textAnchorOffset(ctx, originx, y*scale, string, end);
+	fonsTextIterInit(ctx->fs, &iter, penx, y*scale, string, end, FONS_GLYPH_BITMAP_OPTIONAL);
 	prevIter = iter;
 	while (fonsTextIterNext(ctx->fs, &iter, &q)) {
 		if (iter.prevGlyphIndex < 0 && nvg__allocTextAtlas(ctx)) { // can not retrieve glyph?
@@ -2605,8 +2648,16 @@ int nvgTextGlyphPositions(NVGcontext* ctx, float x, float y, const char* string,
 		prevIter = iter;
 		positions[npos].str = iter.str;
 		positions[npos].x = iter.x * invscale;
-		positions[npos].minx = nvg__minf(iter.x, q.x0) * invscale;
-		positions[npos].maxx = nvg__maxf(iter.nextx, q.x1) * invscale;
+		if (fonsIsWhiteSpace(iter.codepoint)) {
+			// White space occupies advance but has no ink: collapse the shape
+			// bounds to the logical pen position instead of the empty bitmap
+			// box the atlas still reports.
+			positions[npos].minx = iter.x * invscale;
+			positions[npos].maxx = iter.x * invscale;
+		} else {
+			positions[npos].minx = nvg__minf(iter.x, q.x0) * invscale;
+			positions[npos].maxx = nvg__maxf(iter.nextx, q.x1) * invscale;
+		}
 		npos++;
 		if (npos >= maxPositions)
 			break;
@@ -2655,12 +2706,15 @@ int nvgTextBreakLines(NVGcontext* ctx, const char* string, const char* end, floa
 
 	fonsSetSize(ctx->fs, state->fontSize*scale);
 	fonsSetSpacing(ctx->fs, state->letterSpacing*scale);
+	fonsSetScale(ctx->fs, state->textScale);
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
 	fonsSetAlign(ctx->fs, state->textAlign);
 	fonsSetFont(ctx->fs, state->fontId);
 
 	breakRowWidth *= scale;
 
+	// Line breaking always lays out from a left origin; the horizontal align
+	// is applied by nvgTextBox/nvgTextBoxBounds afterwards.
 	fonsTextIterInit(ctx->fs, &iter, 0, 0, string, end, FONS_GLYPH_BITMAP_OPTIONAL);
 	prevIter = iter;
 	while (fonsTextIterNext(ctx->fs, &iter, &q)) {
@@ -2839,6 +2893,7 @@ float nvgTextBounds(NVGcontext* ctx, float x, float y, const char* string, const
 
 	fonsSetSize(ctx->fs, state->fontSize*scale);
 	fonsSetSpacing(ctx->fs, state->letterSpacing*scale);
+	fonsSetScale(ctx->fs, state->textScale);
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
 	fonsSetAlign(ctx->fs, state->textAlign);
 	fonsSetFont(ctx->fs, state->fontId);
@@ -2934,6 +2989,7 @@ void nvgTextMetrics(NVGcontext* ctx, float* ascender, float* descender, float* l
 
 	fonsSetSize(ctx->fs, state->fontSize*scale);
 	fonsSetSpacing(ctx->fs, state->letterSpacing*scale);
+	fonsSetScale(ctx->fs, state->textScale);
 	fonsSetBlur(ctx->fs, state->fontBlur*scale);
 	fonsSetAlign(ctx->fs, state->textAlign);
 	fonsSetFont(ctx->fs, state->fontId);
