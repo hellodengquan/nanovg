@@ -941,13 +941,23 @@ static int glnvg__convertPaint(GLNVGcontext* gl, GLNVGfragUniforms* frag, NVGpai
 		if (tex == NULL) return 0;
 		if ((tex->flags & NVG_IMAGE_FLIPY) != 0) {
 			float m1[6], m2[6];
-			nvgTransformTranslate(m1, 0.0f, frag->extent[1] * 0.5f);
-			nvgTransformMultiply(m1, paint->xform);
-			nvgTransformScale(m2, 1.0f, -1.0f);
-			nvgTransformMultiply(m2, m1);
+			// Bring the fragment into the brush (paint) local space first so that the
+			// flip is expressed in the decal's own coordinates and its pivot is the
+			// tile center line regardless of where the decal is placed, rotated, or
+			// scaled. Reflecting in world space instead bakes the half-extent offset
+			// through the paint transform, which drags the mirror line off the decal's
+			// own boundary and loses precision once the origin is far away or the tile
+			// is a fraction of a pixel.
+			nvgTransformInverse(invxform, paint->xform);
+			// Reflect the local y coordinate about the tile's own horizontal center
+			// line: local (x, y) -> (x, extent.y - y). Applied after the inverse so
+			// neighboring tiles keep sampling the originally adjacent texels.
 			nvgTransformTranslate(m1, 0.0f, -frag->extent[1] * 0.5f);
+			nvgTransformScale(m2, 1.0f, -1.0f);
 			nvgTransformMultiply(m1, m2);
-			nvgTransformInverse(invxform, m1);
+			nvgTransformTranslate(m2, 0.0f, frag->extent[1] * 0.5f);
+			nvgTransformMultiply(m1, m2);
+			nvgTransformMultiply(invxform, m1);
 		} else {
 			nvgTransformInverse(invxform, paint->xform);
 		}
