@@ -1393,13 +1393,16 @@ static void nvg__flattenPaths(NVGcontext* ctx)
 		path = &cache->paths[j];
 		pts = &cache->points[path->first];
 
-		// If the first and last points are the same, remove the last, mark as closed path.
+		// If the contour returns to its starting point and the path was
+		// explicitly closed, remove the duplicate last point so that the
+		// seam becomes a continuous join instead of a pair of end caps.
+		// An open contour keeps both end points: filling still seals the
+		// loop, while a later stroke shows the two open ends.
 		p0 = &pts[path->count-1];
 		p1 = &pts[0];
-		if (nvg__ptEquals(p0->x,p0->y, p1->x,p1->y, ctx->distTol)) {
+		if (path->closed && nvg__ptEquals(p0->x,p0->y, p1->x,p1->y, ctx->distTol)) {
 			path->count--;
 			p0 = &pts[path->count-1];
-			path->closed = 1;
 		}
 
 		// Enforce winding.
@@ -1423,6 +1426,19 @@ static void nvg__flattenPaths(NVGcontext* ctx)
 			cache->bounds[3] = nvg__maxf(cache->bounds[3], p0->y);
 			// Advance
 			p0 = p1++;
+		}
+
+		// An open contour that returns to its starting point has no outgoing
+		// segment at the duplicate end point; reuse the starting point's
+		// direction so that the fill fringe stays continuous across the seam.
+		if (path->closed == 0 && path->count > 1) {
+			p0 = &pts[path->count-1];
+			p1 = &pts[0];
+			if (nvg__ptEquals(p0->x,p0->y, p1->x,p1->y, ctx->distTol)) {
+				p0->dx = p1->dx;
+				p0->dy = p1->dy;
+				p0->len = p1->len;
+			}
 		}
 	}
 }
@@ -2139,6 +2155,16 @@ void nvgArc(NVGcontext* ctx, float cx, float cy, float r, float a0, float a1, in
 	}
 
 	nvg__appendCommands(ctx, vals, nvals);
+
+	// A full turn returns to its starting point; declare the new sub-path
+	// closed so that the seam is stroked as a continuous join instead of
+	// getting a pair of end caps. The sweep is compared with a small
+	// epsilon since a1-a0 may land a fraction below 2*pi. The close is
+	// appended separately so that commandx/commandy keep the arc end point.
+	if (move == NVG_MOVETO && nvg__absf(da) > NVG_PI*2 - 1e-5f) {
+		float closeVals[] = { NVG_CLOSE };
+		nvg__appendCommands(ctx, closeVals, NVG_COUNTOF(closeVals));
+	}
 }
 
 void nvgRect(NVGcontext* ctx, float x, float y, float w, float h)
