@@ -74,6 +74,7 @@ enum NVGpointFlags
 struct NVGstate {
 	NVGcompositeOperationState compositeOperation;
 	int shapeAntiAlias;
+	int fillRule;
 	NVGpaint fill;
 	NVGpaint stroke;
 	float strokeWidth;
@@ -653,6 +654,7 @@ void nvgReset(NVGcontext* ctx)
 	nvg__setPaintColor(&state->stroke, nvgRGBA(0,0,0,255));
 	state->compositeOperation = nvg__compositeOperationState(NVG_SOURCE_OVER);
 	state->shapeAntiAlias = 1;
+	state->fillRule = NVG_NONZERO;
 	state->strokeWidth = 1.0f;
 	state->miterLimit = 10.0f;
 	state->lineCap = NVG_BUTT;
@@ -676,6 +678,12 @@ void nvgShapeAntiAlias(NVGcontext* ctx, int enabled)
 {
 	NVGstate* state = nvg__getState(ctx);
 	state->shapeAntiAlias = enabled;
+}
+
+void nvgFillRule(NVGcontext* ctx, int rule)
+{
+	NVGstate* state = nvg__getState(ctx);
+	state->fillRule = rule;
 }
 
 void nvgStrokeWidth(NVGcontext* ctx, float width)
@@ -2244,7 +2252,7 @@ void nvgFill(NVGcontext* ctx)
 	fillPaint.outerColor.a *= state->alpha;
 
 	ctx->params.renderFill(ctx->params.userPtr, &fillPaint, state->compositeOperation, &state->scissor, ctx->fringeWidth,
-						   ctx->cache->bounds, ctx->cache->paths, ctx->cache->npaths);
+						   ctx->cache->bounds, ctx->cache->paths, ctx->cache->npaths, state->fillRule);
 
 	// Count triangles
 	for (i = 0; i < ctx->cache->npaths; i++) {

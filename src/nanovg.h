@@ -63,6 +63,16 @@ enum NVGsolidity {
 	NVG_HOLE = 2,			// CW
 };
 
+enum NVGfillRule {
+	// A point is inside when the non-zero signed winding number of all
+	// contours around it is not zero. Contour winding (see nvgPathWinding())
+	// matters: this is the rule which makes NVG_HOLE paths cut holes.
+	NVG_NONZERO = 0,		// Non-zero winding rule (default).
+	// A point is inside when an odd number of contours enclose it. Contour
+	// winding is ignored; overlapping strokes toggle the region in and out.
+	NVG_EVENODD = 1,		// Even-odd (parity) fill rule.
+};
+
 enum NVGlineCap {
 	NVG_BUTT,
 	NVG_ROUND,
@@ -240,6 +250,14 @@ void nvgReset(NVGcontext* ctx);
 
 // Sets whether to draw antialias for nvgStroke() and nvgFill(). It's enabled by default.
 void nvgShapeAntiAlias(NVGcontext* ctx, int enabled);
+
+// Sets the fill rule used by the next nvgFill(). The rule is one of NVGfillRule
+// (NVG_NONZERO or NVG_EVENODD) and only affects the following fill, including the
+// coverage of its anti-aliased edges. The default is NVG_NONZERO, which keeps the
+// contour winding set with nvgPathWinding(), so existing paths marked NVG_HOLE
+// continue to cut holes. Like the other render styles, the setting is part of the
+// state saved by nvgSave() and restored by nvgRestore().
+void nvgFillRule(NVGcontext* ctx, int rule);
 
 // Sets current stroke style to a solid color.
 void nvgStrokeColor(NVGcontext* ctx, NVGcolor color);
@@ -449,9 +467,13 @@ void nvgResetScissor(NVGcontext* ctx);
 // to draw common shapes like rectangles and circles, and lower level step-by-step functions,
 // which allow to define a path curve by curve.
 //
-// NanoVG uses even-odd fill rule to draw the shapes. Solid shapes should have counter clockwise
-// winding and holes should have counter clockwise order. To specify winding of a path you can
-// call nvgPathWinding(). This is useful especially for the common shapes, which are drawn CCW.
+// Filling follows one of two rules, selectable per fill with nvgFillRule():
+// the default non-zero winding rule, and the even-odd (parity) rule. Under the
+// non-zero rule, solid shapes should have counter clockwise winding and holes
+// clockwise winding; specify the winding of a path with nvgPathWinding(), which
+// is useful especially for the common shapes, which are drawn CCW. Under the
+// even-odd rule winding is ignored and a region enclosed an odd number of times
+// is filled regardless of direction.
 //
 // Finally you can fill the path using current fill style by calling nvgFill(), and stroke it
 // with current stroke style by calling nvgStroke().
@@ -668,7 +690,7 @@ struct NVGparams {
 	void (*renderViewport)(void* uptr, float width, float height, float devicePixelRatio);
 	void (*renderCancel)(void* uptr);
 	void (*renderFlush)(void* uptr);
-	void (*renderFill)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, float fringe, const float* bounds, const NVGpath* paths, int npaths);
+	void (*renderFill)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, float fringe, const float* bounds, const NVGpath* paths, int npaths, int fillRule);
 	void (*renderStroke)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, float fringe, float strokeWidth, const NVGpath* paths, int npaths);
 	void (*renderTriangles)(void* uptr, NVGpaint* paint, NVGcompositeOperationState compositeOperation, NVGscissor* scissor, const NVGvertex* verts, int nverts, float fringe);
 	void (*renderDelete)(void* uptr);

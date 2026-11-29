@@ -48,7 +48,7 @@ Calling `nvgBeginPath()` will clear any existing paths and start drawing from bl
 
 ## Understanding Composite Paths
 
-Because of the way the rendering backend is build in NanoVG, drawing a composite path, that is path consisting from multiple paths defining holes and fills, is a bit more involved. NanoVG uses even-odd filling rule and by default the paths are wound in counter clockwise order. Keep that in mind when drawing using the low level draw API. In order to wind one of the predefined shapes as a hole, you should call `nvgPathWinding(vg, NVG_HOLE)`, or `nvgPathWinding(vg, NVG_CW)` _after_ defining the path.
+Because of the way the rendering backend is build in NanoVG, drawing a composite path, that is path consisting from multiple paths defining holes and fills, is a bit more involved. NanoVG fills using the non-zero winding rule by default and the paths are wound in counter clockwise order. Keep that in mind when drawing using the low level draw API. In order to wind one of the predefined shapes as a hole, you should call `nvgPathWinding(vg, NVG_HOLE)`, or `nvgPathWinding(vg, NVG_CW)` _after_ defining the path.
 
 ``` C
 nvgBeginPath(vg);
@@ -57,6 +57,21 @@ nvgCircle(vg, 120,120, 5);
 nvgPathWinding(vg, NVG_HOLE);	// Mark circle as a hole.
 nvgFillColor(vg, nvgRGBA(255,192,0,255));
 nvgFill(vg);
+```
+
+## Choosing a Fill Rule
+
+Each fill can independently choose how overlapping and self-intersecting contours determine the interior. Call `nvgFillRule()` before `nvgFill()` with either `NVG_NONZERO` (the default) or `NVG_EVENODD`:
+
+- `NVG_NONZERO` fills a point when the signed winding number of the contours around it is not zero. Winding matters, so paths marked `NVG_HOLE` (clockwise) cut holes out of counter clockwise solids. Existing materials keep working unchanged with this rule.
+- `NVG_EVENODD` fills a point when an odd number of contours enclose it, ignoring winding. This lets a single brush stroke wrap the same region several times, or several intersecting strokes be painted in one fill, with every extra crossing toggling the region between filled and empty.
+
+The rule affects only the following fill, including the coverage of its anti-aliased edges; like the other render styles it is stored in the state and follows `nvgSave()`/`nvgRestore()`.
+
+``` C
+nvgFillRule(vg, NVG_EVENODD);	// Toggle regions on every crossing for this fill.
+nvgFill(vg);
+nvgFillRule(vg, NVG_NONZERO);	// Back to winding-based holes.
 ```
 
 ## Rendering is wrong, what to do?

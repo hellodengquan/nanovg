@@ -1062,6 +1062,78 @@ void drawScissor(NVGcontext* vg, float x, float y, float t)
 	nvgRestore(vg);
 }
 
+// Demonstrates the per-fill rule selection (see nvgFillRule()). Each column
+// fills the exact same path twice: once with the default non-zero winding rule
+// and once with the even-odd (parity) rule.
+static void drawFillRules(NVGcontext* vg, float x, float y)
+{
+	const float panel = 120.0f;
+	const float gap = 24.0f;
+	int col;
+
+	nvgFontFace(vg, "sans");
+	nvgFontSize(vg, 18.0f);
+	nvgFillColor(vg, nvgRGBA(255,255,255,220));
+	nvgTextAlign(vg, NVG_ALIGN_LEFT|NVG_ALIGN_TOP);
+	nvgText(vg, x, y, "Fill rules - nonzero vs even-odd", NULL);
+	y += 26.0f;
+
+	for (col = 0; col < 3; col++) {
+		float cx = x + col*(panel+gap);
+		int row;
+
+		for (row = 0; row < 2; row++) {
+			float py = y + row*(panel+28.0f);
+			int rule = row == 0 ? NVG_NONZERO : NVG_EVENODD;
+
+			// Panel background.
+			nvgBeginPath(vg);
+			nvgRoundedRect(vg, cx, py, panel, panel, 6.0f);
+			nvgFillColor(vg, nvgRGBA(0,0,0,128));
+			nvgFill(vg);
+
+			nvgSave(vg);
+			// Clip the shape to the rounded panel.
+			nvgScissor(vg, cx, py, panel, panel);
+			nvgFillRule(vg, rule);
+			nvgFillColor(vg, nvgRGBA(0,160,192,255));
+
+			if (col == 0) {
+				// Two overlapping circles, both wound CCW.
+				nvgBeginPath(vg);
+				nvgCircle(vg, cx+panel*0.42f, py+panel*0.5f, panel*0.30f);
+				nvgCircle(vg, cx+panel*0.58f, py+panel*0.5f, panel*0.30f);
+				nvgFill(vg);
+			} else if (col == 1) {
+				// One path wrapping the same square twice (a brush stroke
+				// looping over one region) via two CCW sub-paths.
+				nvgBeginPath(vg);
+				nvgRect(vg, cx+panel*0.22f, py+panel*0.22f, panel*0.56f, panel*0.56f);
+				nvgRect(vg, cx+panel*0.22f, py+panel*0.22f, panel*0.56f, panel*0.56f);
+				nvgFill(vg);
+			} else {
+				// Existing material: CCW solid with an explicit CW hole, which
+				// keeps cutting the hole under both rules.
+				nvgBeginPath(vg);
+				nvgRoundedRect(vg, cx+panel*0.18f, py+panel*0.18f, panel*0.64f, panel*0.64f, 8.0f);
+				nvgCircle(vg, cx+panel*0.5f, py+panel*0.5f, panel*0.20f);
+				nvgPathWinding(vg, NVG_HOLE);
+				nvgFill(vg);
+			}
+			nvgRestore(vg);
+
+			nvgFontSize(vg, 13.0f);
+			nvgFillColor(vg, nvgRGBA(255,255,255,200));
+			nvgTextAlign(vg, NVG_ALIGN_LEFT|NVG_ALIGN_TOP);
+			nvgText(vg, cx, py+panel+6.0f,
+					rule == NVG_NONZERO ? "nonzero" : "even-odd", NULL);
+		}
+	}
+
+	// Leave the fill rule at its documented default for subsequent drawing.
+	nvgFillRule(vg, NVG_NONZERO);
+}
+
 void renderDemo(NVGcontext* vg, float mx, float my, float width, float height,
 				float t, int blowup, DemoData* data)
 {
@@ -1071,6 +1143,9 @@ void renderDemo(NVGcontext* vg, float mx, float my, float width, float height,
 	drawParagraph(vg, width - 450, 50, 150, 100, mx, my);
 	drawGraph(vg, 0, height/2, width, height/2, t);
 	drawColorwheel(vg, width - 300, height - 300, 250.0f, 250.0f, t);
+
+	// Per-fill rule selection (nonzero winding vs even-odd parity).
+	drawFillRules(vg, 380, height - 330);
 
 	// Line joints
 	drawLines(vg, 120, height-50, 600, 50, t);
